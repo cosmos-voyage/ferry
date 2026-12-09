@@ -1,0 +1,25 @@
+[package]
+name = "ferry"
+version = "0.2.0"
+edition = "2021"
+description = "多流 + 零拷贝的大文件快传工具（TCP），含 CLI 与 egui GUI"
+license = "MIT"
+
+[workspace]
+members = ["gui"]
+resolver = "2"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.18"
+sha2 = "0.10"
+socket2 = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

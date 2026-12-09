@@ -1,0 +1,73 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            artifact: ferry-gui-0.2.0-linux-x86_64
+            unsigned: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            artifact: ferry-gui-0.2.0-windows-x86_64
+            unsigned: false
+          - os: macos-13
+            target: x86_64-apple-darwin
+            ext: ""
+            artifact: ferry-gui-0.2.0-macos-x86_64-unsigned
+            unsigned: true
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: ""
+            artifact: ferry-gui-0.2.0-macos-aarch64-unsigned
+            unsigned: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build release
+        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+
+      - name: Note macOS unsigned build
+        if: matrix.unsigned
+        shell: bash
+        run: |
+          echo "macOS artifact is unsigned and not notarized." >> "$GITHUB_STEP_SUMMARY"
+          echo "Gatekeeper may block the first run; right-click Open or remove the quarantine attribute." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            target/${{ matrix.target }}/release/ferry${{ matrix.ext }}
+            target/${{ matrix.target }}/release/ferry-gui${{ matrix.ext }}
+            README.md
+            LICENSE
+            LICENSE-MIT
+            LICENSE-NOTO-CJK.txt
+          if-no-files-found: error

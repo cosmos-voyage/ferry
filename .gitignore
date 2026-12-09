@@ -1,0 +1,13 @@
+/target/
+/dist/
+/testdata/
+
+# Build and transfer artifacts
+*.part
+*.tar.gz
+*.zip
+*.log
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
