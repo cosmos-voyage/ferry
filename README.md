@@ -219,10 +219,15 @@ macOS/Windows 没有 Linux sendfile，全部走 256 KiB 缓冲的 `read`/`write`
 ## 性能说明
 
 - **loopback 参考**：本机 localhost 测试（256 MiB，page cache 预热）曾达到约 **2 GB/s** 量级；这不代表真实网卡性能，真实速度取决于链路、磁盘、CPU、RTT/丢包和并发数。
-- **GUI 速度是累计平均**：进度卡的速度是“已传输字节 / 从传输阶段开始的时间”，不是最近几秒的瞬时速度。启动阶段慢、首 chunk 慢或磁盘短时卡顿会把 8.5% 处的数字压低，后面可能回升。
+- **GUI 速度是阶段内累计平均**：进度卡的速度是 `done / elapsed`，取当前阶段（Hashing/Transferring/Verifying）的累计值，不是最近几秒的瞬时速度；Hashing/Verifying 阶段显示的不是网络吞吐。传输阶段启动慢、首 chunk 慢或磁盘短时卡顿会把 8.5% 处的数字压低，后面可能回升。
 - **SHA 是两遍全量读**：发送前计算一次 SHA-256，接收端收完后重新计算一次；发送端还要读文件发送，接收端要写文件。端到端总耗时因此可能包含“发送前哈希 + 传输 + 接收后校验 + ACK”，但纯传输吞吐统计不含哈希和 ACK。
 - **流数不是越多越好**：超过链路或磁盘并发能力后可能因锁竞争、上下文切换或 HDD 寻道而下降；建议从 4 开始，用 `--streams 1/4/8` 实测。
-- **本次 3.3 MB/s 案例**：Windows ↔ Windows、Wi-Fi、SSD、2.95 GB 文件，传输到 8.5% 时约 3.3 MB/s（约 26 Mbps）。代码审查未发现能解释该量级的软件瓶颈，初判为 Wi-Fi/链路瓶颈；完整环境、证据、排查步骤和待办优化见 [docs/performance-notes-2026-12.md](docs/performance-notes-2026-12.md)。
+- **本次 3.3 MB/s 案例**：Windows ↔ Windows、Wi-Fi、SSD、2.95 GB 文件，传输到 8.5% 时约 3.3 MB/s（约 26 Mbps）。代码审查未发现能解释该量级的软件瓶颈，初判为 Wi-Fi/链路瓶颈；完整环境、证据、排查步骤和待办优化见 [docs/performance-notes-2026-12.md](docs/performance-notes-2026-12.md)。现场数据和复现进度跟踪在 issue [#1](https://github.com/cosmos-voyage/ferry/issues/1)。**注意**：如果该数字来自 Hashing/Verifying 阶段，应优先查磁盘/杀毒软件，而不是 Wi-Fi。
+
+## 已知问题（Known Issues）
+
+- **Windows 覆盖传输失败**：目标文件已存在且开启“允许覆盖”时，接收可能失败并只显示“流 #N 因其他流出错而中止”这类二次错误；收尾阶段还存在“先删目标再 rename”的非原子窗口。详见 issue [#2](https://github.com/cosmos-voyage/ferry/issues/2)。
+- **Wi-Fi 下吞吐偏低（3.3 MB/s 案例）**：初步怀疑链路、测量阶段或磁盘/杀毒软件，尚缺现场 `iperf3`、单流和磁盘数据。详见 issue [#1](https://github.com/cosmos-voyage/ferry/issues/1)。
 
 ## 故障排查 / FAQ
 
@@ -236,7 +241,17 @@ macOS/Windows 没有 Linux sendfile，全部走 256 KiB 缓冲的 `read`/`write`
 4. **测单流**：CLI 用 `--streams 1` 与 `--streams 4` 对比；若单流也慢，基本可排除 work-stealing/多流实现。
 5. **测本机 loopback**：同一台机器 `ferry recv --listen 127.0.0.1:9000` + `ferry send ... --connect 127.0.0.1:9000`。loopback 快而跨机慢，优先查网络。
 6. **测磁盘**：复制同一个大文件，看本地读/写速度；任务管理器/资源监视器观察磁盘队列、网络和 CPU；Windows 可临时把测试目录加入 Defender 排除项对比。
-7. **看完整摘要**：用 CLI 的 `平均吞吐`（纯传输）和 `总耗时（含校验）` 分开判断，避免用 GUI 8.5% 的累计值下结论。
+7. **看完整摘要**：用 CLI 的 `平均吞吐`（纯传输）和 `总耗时（含校验）` 分开判断，避免用 GUI 8.5% 的累计值下结论。3.3 MB/s 案例的现场数据跟踪在 issue [#1](https://github.com/cosmos-voyage/ferry/issues/1)。
+
+### 开启“允许覆盖”后接收失败，或提示“流 #N 因其他流出错而中止”？
+
+这条错误通常是**二次错误**：某条流先失败（连接重置、写入/磁盘错误、杀毒软件锁定等），接收端随后关闭所有 socket，其他流才显示“因其他流出错而中止”。它不代表“允许覆盖”开关没有生效。
+
+1. 同时看发送端和接收端的完整错误，以及失败时处于 Transferring 还是 Verifying/Finalizing。
+2. 检查目标盘剩余空间：覆盖时旧文件和新的 `.part` 会同时存在，空间需求可能接近 2× 文件大小。
+3. 检查目标文件是否被打印软件、预览器或杀毒软件占用，是否只读；当前收尾实现会先删除目标再 rename，被占用时会失败。
+4. 先在副本/测试目录用 CLI 复现：接收端加 `--force`，发送端先用 `--streams 1`，再试 `--streams 4`。
+5. 仍失败请按 [`docs/diagnostics.md`](docs/diagnostics.md) 收集双方日志，并附到 issue [#2](https://github.com/cosmos-voyage/ferry/issues/2)。
 
 ### Windows 提示 SmartScreen / 无法验证发布者
 
@@ -323,6 +338,7 @@ Windows 没有 Linux `sendfile(2)`，发送端按设计走 256 KiB 缓冲的 `re
 
 - 提交 issue 前先跑 `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
 - 性能问题请附：操作系统/版本、Wi-Fi 还是有线、源/目标磁盘类型、文件大小、`--streams`、GUI 所处阶段、CLI 的纯传输/总耗时；能提供 `iperf3` 和本机复制结果更好。
+- 失败/异常问题请附发送端和接收端双方的完整错误、阶段/百分比、磁盘空间和 `.part` 状态；收集清单见 [`docs/diagnostics.md`](docs/diagnostics.md)。
 - 代码变更请保持 CLI 行为和协议兼容，并补充/更新测试；GUI 变更请附截图或 headless 互通结果。
 - 仓库 Issues：<https://github.com/cosmos-voyage/ferry/issues>
 

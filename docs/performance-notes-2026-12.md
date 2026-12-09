@@ -3,6 +3,7 @@
 - 日期：2026-12-09
 - 状态：调查中。已完成只读代码审查和本机对照实验设计，尚缺现场 `iperf3`、单流和磁盘数据。
 - 场景：Windows ↔ Windows、Wi-Fi、SSD、2.95 GB 文件；GUI 显示 8.5% 时约 3.3 MB/s。
+- 关联 issue：性能跟踪 [#1](https://github.com/cosmos-voyage/ferry/issues/1)；覆盖失败 [#2](https://github.com/cosmos-voyage/ferry/issues/2)。
 
 ## 摘要
 
@@ -38,7 +39,7 @@
 1. **Wi-Fi 链路/AP**：2.4 GHz 拥塞、20 MHz 频宽、信号弱、重传、省电模式、band steering、USB 网卡、VPN/代理，都会让“协商速率 300 Mbps”显示得很好但实际只有几十 Mbps。
 2. **测量阶段**：8.5% 时 GUI 处于哪个阶段？如果是 Hashing/Verifying，问题在磁盘或实时扫描，不在 Wi-Fi。
 3. **磁盘/杀毒软件**：Defender 对 `.part` 的每次写入和 SHA 的整文件读取做实时扫描；SSD 剩余空间不足、外置硬盘盒、SMR/QLC 降速也可能放大耗时。
-4. **长传输中的连接重置**：2.95 GB 在 3.3 MB/s 下要传约 15 分钟，Wi-Fi 漫游、AP 掉线或网卡省电可能重置其中一条流；接收端会让所有流中止，当前错误信息还可能隐藏真正的根因（见覆盖失败 issue）。
+4. **长传输中的连接重置**：2.95 GB 在 3.3 MB/s 下要传约 15 分钟，Wi-Fi 漫游、AP 掉线或网卡省电可能重置其中一条流；接收端会让所有流中止，当前错误信息还可能隐藏真正的根因（见覆盖失败 issue [#2](https://github.com/cosmos-voyage/ferry/issues/2)）。
 5. **多流在 Wi-Fi 上的空口竞争**：4 条 TCP 流不一定比 1 条快；先测 `--streams 1`，再测 4/8。
 6. **Windows TCP/驱动因素**：自动调优、offload、网卡驱动、节能设置；可用另一台机器/网卡/有线对比。
 
@@ -77,7 +78,7 @@ Copy-Item C:\test\same-file.bin C:\test\copy.bin
 ## 待办优化项
 
 - **P0 诊断**：GUI 增加最近 2–5 秒的滚动速度、分阶段耗时（哈希/传输/校验/收尾）和可复制的诊断摘要；CLI 增加结构化日志/统计输出。
-- **P0 错误归因**：发送/接收线程收集所有流的错误，优先报告真正的首个失败，而不是“因其他流出错而中止”；详见覆盖失败 issue。
+- **P0 错误归因**：发送/接收线程收集所有流的错误，优先报告真正的首个失败，而不是“因其他流出错而中止”；详见覆盖失败 issue [#2](https://github.com/cosmos-voyage/ferry/issues/2)。
 - **P1 覆盖路径**：预检目标盘剩余空间（覆盖时旧文件和新 `.part` 可能同时存在）；Windows 使用原子替换，避免先删目标再 rename。
 - **P1 磁盘友好**：为 HDD/SMR 提供单 writer 顺序写选项；chunk 大小和回退缓冲可配置。
 - **P2 平台优化**：Windows 评估 `TransmitFile` 等零拷贝路径；补充 socket 统计和自动流数建议。
