@@ -48,13 +48,13 @@ jobs:
             artifact: ferry-windows-x86_64
             run_tests: true
             unsigned: false
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             ext: ""
             artifact: ferry-macos-x86_64-unsigned
             run_tests: false
             unsigned: true
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             ext: ""
             artifact: ferry-macos-aarch64-unsigned
