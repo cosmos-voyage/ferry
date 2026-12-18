@@ -4,6 +4,11 @@ version = "0.2.0"
 edition = "2021"
 description = "多流 + 零拷贝的大文件快传工具（TCP），含 CLI 与 egui GUI"
 license = "MIT"
+repository = "https://github.com/cosmos-voyage/ferry"
+homepage = "https://github.com/cosmos-voyage/ferry"
+readme = "README.md"
+keywords = ["file-transfer", "tcp", "zero-copy", "sendfile", "cli"]
+categories = ["command-line-utilities", "network-programming"]
 
 [workspace]
 members = ["gui"]

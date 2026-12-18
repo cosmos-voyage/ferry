@@ -4,6 +4,8 @@ version = "0.2.0"
 edition = "2021"
 description = "ferry 的 egui 桌面图形界面"
 license = "MIT"
+repository = "https://github.com/cosmos-voyage/ferry"
+homepage = "https://github.com/cosmos-voyage/ferry"
 
 [dependencies]
 anyhow = "1"

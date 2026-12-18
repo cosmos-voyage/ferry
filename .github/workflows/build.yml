@@ -2,6 +2,8 @@ name: build
 
 on:
   push:
+    branches: ["main"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -9,6 +11,24 @@ permissions:
   contents: read
 
 jobs:
+  check:
+    name: Format & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   build:
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.os }}
@@ -19,22 +39,26 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: ""
-            artifact: ferry-gui-0.2.0-linux-x86_64
+            artifact: ferry-linux-x86_64
+            run_tests: true
             unsigned: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             ext: ".exe"
-            artifact: ferry-gui-0.2.0-windows-x86_64
+            artifact: ferry-windows-x86_64
+            run_tests: true
             unsigned: false
-          - os: macos-13
+          - os: macos-14
             target: x86_64-apple-darwin
             ext: ""
-            artifact: ferry-gui-0.2.0-macos-x86_64-unsigned
+            artifact: ferry-macos-x86_64-unsigned
+            run_tests: false
             unsigned: true
           - os: macos-14
             target: aarch64-apple-darwin
             ext: ""
-            artifact: ferry-gui-0.2.0-macos-aarch64-unsigned
+            artifact: ferry-macos-aarch64-unsigned
+            run_tests: true
             unsigned: true
 
     steps:
@@ -47,7 +71,8 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --workspace --locked
+        if: matrix.run_tests
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
 
       - name: Build release
         run: cargo build --release --locked --workspace --target ${{ matrix.target }}
@@ -71,3 +96,35 @@ jobs:
             LICENSE-MIT
             LICENSE-NOTO-CJK.txt
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Package archives
+        shell: bash
+        run: |
+          mkdir -p dist
+          for dir in release-artifacts/*/; do
+            name=$(basename "$dir")
+            if [[ "$name" == *windows* ]]; then
+              (cd "$dir" && zip -r "../../dist/${name}.zip" .)
+            else
+              tar -C "$dir" -czf "dist/${name}.tar.gz" .
+            fi
+          done
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
