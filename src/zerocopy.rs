@@ -4,7 +4,7 @@ use std::net::TcpStream;
 
 use anyhow::{bail, Context, Result};
 
-const FALLBACK_BUFFER_SIZE: usize = 256 * 1024;
+pub const FALLBACK_BUFFER_SIZE: usize = 256 * 1024;
 
 /// 发送文件区间。Linux 优先用 sendfile，失败或非 Linux 时回退 read/write。
 ///
@@ -16,6 +16,7 @@ pub fn send_file_range(
     offset: u64,
     len: u64,
     sendfile_ok: &mut bool,
+    buf: &mut Vec<u8>,
 ) -> Result<()> {
     if len == 0 {
         return Ok(());
@@ -30,13 +31,13 @@ pub fn send_file_range(
         if sent == len {
             return Ok(());
         }
-        return fallback_send_range(stream, file, offset + sent, len - sent);
+        return fallback_send_range(stream, file, offset + sent, len - sent, buf);
     }
 
     #[cfg(not(target_os = "linux"))]
     let _ = sendfile_ok;
 
-    fallback_send_range(stream, file, offset, len)
+    fallback_send_range(stream, file, offset, len, buf)
 }
 
 #[cfg(target_os = "linux")]
@@ -88,10 +89,13 @@ fn fallback_send_range(
     file: &mut File,
     offset: u64,
     len: u64,
+    buf: &mut Vec<u8>,
 ) -> Result<()> {
     file.seek(SeekFrom::Start(offset))
         .with_context(|| format!("定位文件失败（offset={offset}）"))?;
-    let mut buf = vec![0u8; FALLBACK_BUFFER_SIZE];
+    if buf.len() < FALLBACK_BUFFER_SIZE {
+        buf.resize(FALLBACK_BUFFER_SIZE, 0);
+    }
     let mut remaining = len;
     while remaining > 0 {
         let want = remaining.min(buf.len() as u64) as usize;

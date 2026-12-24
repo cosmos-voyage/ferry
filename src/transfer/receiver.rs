@@ -35,9 +35,18 @@ struct RecvCtx {
     progress: ProgressCallback,
     transfer_started: Instant,
     sockets: Mutex<Vec<TcpStream>>,
+    first_error: Mutex<Option<anyhow::Error>>,
 }
 
 impl RecvCtx {
+    fn record_error(&self, err: anyhow::Error) {
+        if let Ok(mut slot) = self.first_error.lock() {
+            if slot.is_none() {
+                *slot = Some(err);
+            }
+        }
+    }
+
     fn shutdown_sockets(&self) {
         if let Ok(sockets) = self.sockets.lock() {
             for socket in sockets.iter() {
@@ -131,6 +140,14 @@ fn run_with_wait(
                 .with_context(|| format!("无法创建目录：{}", parent.display()))?;
         }
     }
+    let chunk_size = first_hello.chunk_size as u64;
+    let chunk_count = first_hello.file_size.div_ceil(chunk_size);
+    ensure!(
+        chunk_count <= MAX_CHUNK_COUNT,
+        "chunk 数量过大（{chunk_count}），拒绝接收"
+    );
+    let chunk_count = chunk_count as usize;
+
     let part = part_path(&target);
     if part.exists() && !overwrite {
         return Err(PartExists(part).into());
@@ -144,14 +161,6 @@ fn run_with_wait(
     part_file
         .set_len(first_hello.file_size)
         .with_context(|| format!("预分配文件失败：{}", part.display()))?;
-
-    let chunk_size = first_hello.chunk_size as u64;
-    let chunk_count = first_hello.file_size.div_ceil(chunk_size);
-    ensure!(
-        chunk_count <= MAX_CHUNK_COUNT,
-        "chunk 数量过大（{chunk_count}），拒绝接收"
-    );
-    let chunk_count = chunk_count as usize;
 
     let ack_stream = connections
         .iter()
@@ -167,6 +176,7 @@ fn run_with_wait(
         .collect();
 
     let transfer_started = Instant::now();
+    let verify_cancel = Arc::clone(&cancel);
     let ctx = Arc::new(RecvCtx {
         file: Arc::new(part_file),
         received: AtomicU64::new(0),
@@ -176,6 +186,7 @@ fn run_with_wait(
         progress: Arc::clone(&progress),
         transfer_started,
         sockets: Mutex::new(shutdown_sockets),
+        first_error: Mutex::new(None),
     });
 
     {
@@ -206,25 +217,14 @@ fn run_with_wait(
         thread::sleep(Duration::from_millis(20));
     }
 
-    let mut first_error: Option<anyhow::Error> = None;
     for handle in handles {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                ctx.abort.store(true, Ordering::SeqCst);
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-            }
-            Err(_) => {
-                ctx.abort.store(true, Ordering::SeqCst);
-                if first_error.is_none() {
-                    first_error = Some(anyhow::anyhow!("接收线程 panic"));
-                }
-            }
+        if handle.join().is_err() {
+            ctx.abort.store(true, Ordering::SeqCst);
+            ctx.record_error(anyhow::anyhow!("接收线程 panic"));
         }
     }
     let transfer_elapsed = transfer_started.elapsed();
+    let first_error = ctx.first_error.lock().ok().and_then(|mut slot| slot.take());
 
     if ctx.cancel.load(Ordering::SeqCst) {
         return Err(cancelled());
@@ -258,7 +258,7 @@ fn run_with_wait(
     }
     let verify_started = Instant::now();
     let mut last_verify_report = 0u64;
-    let actual = checksum::sha256_file_with_progress(&part, |done| {
+    let actual = checksum::sha256_file_with_progress(&part, &verify_cancel, |done| {
         if done == first_hello.file_size || done - last_verify_report >= PROGRESS_STEP {
             last_verify_report = done;
             let mut event = ProgressEvent::new(
@@ -312,19 +312,7 @@ fn run_with_wait(
         progress(event);
     }
 
-    if target.exists() {
-        if !overwrite {
-            bail!(
-                "目标文件在传输期间出现：{}；已保留 {}",
-                target.display(),
-                part.display()
-            );
-        }
-        fs::remove_file(&target)
-            .with_context(|| format!("无法覆盖目标文件：{}", target.display()))?;
-    }
-    fs::rename(&part, &target)
-        .with_context(|| format!("无法重命名 {} -> {}", part.display(), target.display()))?;
+    replace_file(&part, &target, overwrite)?;
 
     if let Some(mut ack) = ack_stream {
         let _ = protocol::write_ack(&mut ack).and_then(|_| ack.flush());
@@ -413,13 +401,12 @@ fn accept_with_timeout(
     }
 }
 
-fn recv_worker(mut stream: TcpStream, hello: &Hello, ctx: &RecvCtx) -> Result<()> {
-    let result = recv_worker_inner(&mut stream, hello, ctx);
-    if result.is_err() {
+fn recv_worker(mut stream: TcpStream, hello: &Hello, ctx: &RecvCtx) {
+    if let Err(err) = recv_worker_inner(&mut stream, hello, ctx) {
+        ctx.record_error(err);
         ctx.abort.store(true, Ordering::SeqCst);
         ctx.shutdown_sockets();
     }
-    result
 }
 
 fn recv_worker_inner(stream: &mut TcpStream, hello: &Hello, ctx: &RecvCtx) -> Result<()> {
@@ -529,6 +516,62 @@ fn resolve_target(out: &Path, name: &str) -> Result<PathBuf> {
     };
     ensure!(!target.as_os_str().is_empty(), "输出路径为空");
     Ok(target)
+}
+
+fn replace_file(part: &Path, target: &Path, overwrite: bool) -> Result<()> {
+    if !overwrite && target.exists() {
+        bail!(
+            "目标文件在传输期间出现：{}；已保留 {}",
+            target.display(),
+            part.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        fs::rename(part, target)
+            .with_context(|| format!("无法将 {} 落盘至 {}", part.display(), target.display()))
+    }
+    #[cfg(windows)]
+    {
+        replace_file_windows(part, target)
+            .with_context(|| format!("无法将 {} 落盘至 {}", part.display(), target.display()))
+    }
+}
+
+#[cfg(windows)]
+fn replace_file_windows(part: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    let src: Vec<u16> = part.as_os_str().encode_wide().chain(Some(0)).collect();
+    let dst: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let delays_ms = [100u64, 200, 400];
+    let mut attempt = 0;
+
+    loop {
+        let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        let retryable = matches!(
+            err.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        );
+        if retryable && attempt < delays_ms.len() {
+            thread::sleep(Duration::from_millis(delays_ms[attempt]));
+            attempt += 1;
+            continue;
+        }
+        return Err(err);
+    }
 }
 
 fn part_path(target: &Path) -> PathBuf {

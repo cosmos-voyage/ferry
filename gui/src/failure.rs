@@ -167,34 +167,27 @@ impl Failure {
                 detail: None,
                 cancelled: false,
             },
-            FailureKind::ConnectionRefused => FailureView::simple(s, s.err_connection_refused),
-            FailureKind::AddrInUse => FailureView::simple(s, s.err_addr_in_use),
-            FailureKind::PermissionDenied => FailureView::simple(s, s.err_permission),
-            FailureKind::NotFound => FailureView::simple(s, s.err_not_found),
-            FailureKind::Network => FailureView::simple(s, s.err_network),
-            FailureKind::InvalidAddr => FailureView::simple(s, s.err_invalid_addr),
-            FailureKind::FileMissing => FailureView::simple(s, s.err_file_missing),
-            FailureKind::DirMissing => FailureView::simple(s, s.err_dir_missing),
-            FailureKind::JobDisconnected => FailureView::simple(s, s.err_job_disconnected),
-            FailureKind::Generic => FailureView {
-                title: s.error_title,
-                message: s.err_generic.to_owned(),
-                detail: self
-                    .detail
-                    .as_ref()
-                    .map(|detail| fill(s.err_details, &[detail])),
-                cancelled: false,
-            },
+            FailureKind::ConnectionRefused => self.view_with_detail(s, s.err_connection_refused),
+            FailureKind::AddrInUse => self.view_with_detail(s, s.err_addr_in_use),
+            FailureKind::PermissionDenied => self.view_with_detail(s, s.err_permission),
+            FailureKind::NotFound => self.view_with_detail(s, s.err_not_found),
+            FailureKind::Network => self.view_with_detail(s, s.err_network),
+            FailureKind::InvalidAddr => self.view_with_detail(s, s.err_invalid_addr),
+            FailureKind::FileMissing => self.view_with_detail(s, s.err_file_missing),
+            FailureKind::DirMissing => self.view_with_detail(s, s.err_dir_missing),
+            FailureKind::JobDisconnected => self.view_with_detail(s, s.err_job_disconnected),
+            FailureKind::Generic => self.view_with_detail(s, s.err_generic),
         }
     }
-}
 
-impl FailureView {
-    fn simple(s: &Strings, message: &'static str) -> Self {
-        Self {
+    fn view_with_detail(&self, s: &Strings, message: &'static str) -> FailureView {
+        FailureView {
             title: s.error_title,
             message: message.to_owned(),
-            detail: None,
+            detail: self
+                .detail
+                .as_ref()
+                .map(|detail| fill(s.err_details, &[detail])),
             cancelled: false,
         }
     }

@@ -38,9 +38,18 @@ struct SendCtx {
     progress: ProgressCallback,
     transfer_started: Instant,
     sockets: Mutex<Vec<TcpStream>>,
+    first_error: Mutex<Option<anyhow::Error>>,
 }
 
 impl SendCtx {
+    fn record_error(&self, err: anyhow::Error) {
+        if let Ok(mut slot) = self.first_error.lock() {
+            if slot.is_none() {
+                *slot = Some(err);
+            }
+        }
+    }
+
     fn shutdown_sockets(&self) {
         if let Ok(sockets) = self.sockets.lock() {
             for socket in sockets.iter() {
@@ -86,7 +95,7 @@ pub(crate) fn run(
         progress(event);
     }
     let mut last_hash_report = 0u64;
-    let sha256 = checksum::sha256_file_with_progress(path, |done| {
+    let sha256 = checksum::sha256_file_with_progress(path, &cancel, |done| {
         if done == file_size || done - last_hash_report >= PROGRESS_STEP {
             last_hash_report = done;
             let mut event =
@@ -168,6 +177,7 @@ pub(crate) fn run(
         progress: Arc::clone(&progress),
         transfer_started: Instant::now(),
         sockets: Mutex::new(shutdown_sockets),
+        first_error: Mutex::new(None),
     });
 
     {
@@ -195,25 +205,14 @@ pub(crate) fn run(
         thread::sleep(Duration::from_millis(20));
     }
 
-    let mut first_error: Option<anyhow::Error> = None;
     for handle in handles {
-        match handle.join() {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                ctx.abort.store(true, Ordering::SeqCst);
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-            }
-            Err(_) => {
-                ctx.abort.store(true, Ordering::SeqCst);
-                if first_error.is_none() {
-                    first_error = Some(anyhow::anyhow!("发送线程 panic"));
-                }
-            }
+        if handle.join().is_err() {
+            ctx.abort.store(true, Ordering::SeqCst);
+            ctx.record_error(anyhow::anyhow!("发送线程 panic"));
         }
     }
     let elapsed = ctx.transfer_started.elapsed();
+    let first_error = ctx.first_error.lock().ok().and_then(|mut slot| slot.take());
 
     if ctx.cancel.load(Ordering::SeqCst) {
         return Err(cancelled());
@@ -266,13 +265,12 @@ fn connect_any(addrs: &[SocketAddr]) -> Result<TcpStream> {
     }
 }
 
-fn send_worker(mut stream: TcpStream, index: u16, ctx: &SendCtx) -> Result<()> {
-    let result = send_worker_inner(&mut stream, index, ctx);
-    if result.is_err() {
+fn send_worker(mut stream: TcpStream, index: u16, ctx: &SendCtx) {
+    if let Err(err) = send_worker_inner(&mut stream, index, ctx) {
+        ctx.record_error(err);
         ctx.abort.store(true, Ordering::SeqCst);
         ctx.shutdown_sockets();
     }
-    result
 }
 
 fn send_worker_inner(stream: &mut TcpStream, index: u16, ctx: &SendCtx) -> Result<()> {
@@ -287,6 +285,7 @@ fn send_worker_inner(stream: &mut TcpStream, index: u16, ctx: &SendCtx) -> Resul
     let mut file =
         File::open(&ctx.path).with_context(|| format!("无法打开文件：{}", ctx.path.display()))?;
     let mut sendfile_ok = true;
+    let mut fallback_buf = Vec::new();
     loop {
         if ctx.cancel.load(Ordering::SeqCst) {
             return Err(TransferCancelled.into());
@@ -303,9 +302,15 @@ fn send_worker_inner(stream: &mut TcpStream, index: u16, ctx: &SendCtx) -> Resul
         let len = ctx.chunk_size.min(ctx.file_size - offset);
         let prefix = protocol::encode_chunk_prefix(offset, len)?;
         stream.write_all(&prefix).context("发送 CHUNK 帧头失败")?;
-        zerocopy::send_file_range(stream, &mut file, offset, len, &mut sendfile_ok).with_context(
-            || format!("发送 chunk 失败（流 #{index}，offset={offset}，长度={len}）"),
-        )?;
+        zerocopy::send_file_range(
+            stream,
+            &mut file,
+            offset,
+            len,
+            &mut sendfile_ok,
+            &mut fallback_buf,
+        )
+        .with_context(|| format!("发送 chunk 失败（流 #{index}，offset={offset}，长度={len}）"))?;
         let done = ctx.sent.fetch_add(len, Ordering::Relaxed) + len;
         let mut event = ProgressEvent::new(
             Phase::Transferring,
