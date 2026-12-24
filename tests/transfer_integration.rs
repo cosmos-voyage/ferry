@@ -30,7 +30,9 @@ impl Drop for TempDir {
 }
 
 fn make_payload(len: usize, seed: u8) -> Vec<u8> {
-    (0..len).map(|i| seed.wrapping_add((i % 251) as u8)).collect()
+    (0..len)
+        .map(|i| seed.wrapping_add((i % 251) as u8))
+        .collect()
 }
 
 fn start_receiver(
