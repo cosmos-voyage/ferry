@@ -48,18 +48,6 @@ jobs:
             artifact: ferry-windows-x86_64
             run_tests: true
             unsigned: false
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            ext: ""
-            artifact: ferry-macos-x86_64-unsigned
-            run_tests: false
-            unsigned: true
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            ext: ""
-            artifact: ferry-macos-aarch64-unsigned
-            run_tests: true
-            unsigned: true
 
     steps:
       - name: Checkout
@@ -97,10 +85,63 @@ jobs:
             LICENSE-NOTO-CJK.txt
           if-no-files-found: error
 
+  build-macos:
+    name: ferry-macos-dual-arch
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Test (aarch64)
+        run: cargo test --workspace --locked --target aarch64-apple-darwin
+
+      - name: Build release (aarch64)
+        run: cargo build --release --locked --workspace --target aarch64-apple-darwin
+
+      - name: Build release (x86_64)
+        run: cargo build --release --locked --workspace --target x86_64-apple-darwin
+
+      - name: Note macOS unsigned build
+        shell: bash
+        run: |
+          echo "macOS artifacts are unsigned and not notarized." >> "$GITHUB_STEP_SUMMARY"
+          echo "Gatekeeper may block the first run; right-click Open or remove the quarantine attribute." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact (aarch64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferry-macos-aarch64-unsigned
+          path: |
+            target/aarch64-apple-darwin/release/ferry
+            target/aarch64-apple-darwin/release/ferry-gui
+            README.md
+            LICENSE
+            LICENSE-MIT
+            LICENSE-NOTO-CJK.txt
+          if-no-files-found: error
+
+      - name: Upload artifact (x86_64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferry-macos-x86_64-unsigned
+          path: |
+            target/x86_64-apple-darwin/release/ferry
+            target/x86_64-apple-darwin/release/ferry-gui
+            README.md
+            LICENSE
+            LICENSE-MIT
+            LICENSE-NOTO-CJK.txt
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, build]
+    needs: [check, build, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

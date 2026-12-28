@@ -1,6 +1,6 @@
 [package]
 name = "ferry"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "多流 + 零拷贝的大文件快传工具（TCP），含 CLI 与 egui GUI"
 license = "MIT"

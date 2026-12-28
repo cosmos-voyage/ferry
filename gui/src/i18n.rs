@@ -227,7 +227,7 @@ pub const ZH: Strings = Strings {
     dialog_pick_file: "选择要发送的文件",
     dialog_pick_dir: "选择接收目录",
     config_footer: "配置：{}",
-    version_line: "ferry 0.2.0 · 普通 TCP · SHA-256",
+    version_line: concat!("ferry ", env!("CARGO_PKG_VERSION"), " · 普通 TCP · SHA-256"),
 };
 
 pub const EN: Strings = Strings {
@@ -330,7 +330,7 @@ pub const EN: Strings = Strings {
     dialog_pick_file: "Choose a file to send",
     dialog_pick_dir: "Choose a receive folder",
     config_footer: "Config: {}",
-    version_line: "ferry 0.2.0 · plain TCP · SHA-256",
+    version_line: concat!("ferry ", env!("CARGO_PKG_VERSION"), " · plain TCP · SHA-256"),
 };
 
 pub fn fill(template: &str, args: &[&str]) -> String {
